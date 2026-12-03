@@ -1,0 +1,105 @@
+# Deskport
+
+Use an Android phone as a 16:9 desktop on your Mac. Apps open in resizable windows with a taskbar.
+It works over USB or Wi-Fi, needs nothing installed on the phone, and runs fully offline.
+
+Deskport is a native SwiftUI front end for two open-source tools:
+[scrcpy](https://github.com/Genymobile/scrcpy) (Apache 2.0) and Android's `adb`.
+
+## Requirements
+
+- macOS 14 or later on Apple silicon. adb and scrcpy are bundled inside the app, so you don't need to install anything.
+- An Android phone with **USB debugging** on. Use **Wireless debugging** for Wi-Fi.
+  Desktop windowing works best on Android 15 or later. This was tested on a Pixel 8 Pro running Android 17.
+
+## Download
+
+A preview build is in [`dist/Deskport-0.2.0.dmg`](dist/Deskport-0.2.0.dmg). Its checksum is in
+[`dist/SHA256SUMS.txt`](dist/SHA256SUMS.txt). Open the DMG and drag Deskport onto Applications.
+GitHub Releases will follow once a few fixes are in.
+
+The preview build isn't notarized yet. The first time you open it, macOS says it can't verify the developer.
+Go to **System Settings › Privacy & Security** and click **Open Anyway**.
+
+## Build
+
+You need the Xcode Command Line Tools (`xcode-select --install`) on Apple silicon.
+
+```bash
+tools/fetch-vendor.sh   # download the pinned scrcpy release (includes adb) into vendor/, checksum verified
+./build-app.sh          # builds build/Deskport.app (release, signed ad-hoc)
+./build-app.sh --open   # build and launch
+```
+
+If you skip `fetch-vendor.sh`, the app still builds but uses adb and scrcpy from Homebrew or the Android SDK.
+
+### Installer (DMG)
+
+```bash
+./make-dmg.sh           # builds the app, then build/Deskport-<version>.dmg
+```
+
+The DMG holds `Deskport.app` and an **Applications** shortcut, so installing is a drag. Its window has a custom
+background (`assets/dmg-background*.png`, drawn by `tools/make-dmg-background.swift`) and a fixed icon layout.
+The disk uses the app's icon (`assets/Deskport.icns`, drawn by `tools/make-icon.swift`).
+
+Finder sets up the window layout. The first time you run `make-dmg.sh`, macOS asks you to let your terminal
+control Finder. If a disk named "Deskport" is already mounted, eject it first.
+
+The default build is signed ad-hoc, so other Macs will block it with "Apple could not verify…". To open it
+anyway, go to **System Settings › Privacy & Security** and click **Open Anyway**. For public releases, sign
+and notarize it:
+
+```bash
+SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./make-dmg.sh
+xcrun notarytool submit build/Deskport-0.2.0.dmg --keychain-profile <profile> --wait
+xcrun stapler staple build/Deskport-0.2.0.dmg
+```
+
+This builds with the Command Line Tools alone; full Xcode isn't needed. Views use `@ViewState`, a type
+alias for SwiftUI's `State` struct, because recent SDKs make `@State` a macro whose plugin only ships with Xcode.
+
+## How it works
+
+| Step | What Deskport runs |
+|---|---|
+| Turn on desktop mode | Sets 5 global settings with `adb shell settings put global …`. The originals are saved so **Restore original** can undo it |
+| Open the desktop | Runs `scrcpy --new-display=WxH/dpi --no-vd-destroy-content …`. This creates a virtual display, and Android shows its desktop and taskbar on it |
+| Open an app as a window | Runs `am start --display <id> --windowingMode 5 -n <component>` |
+| App names | Reads `scrcpy --list-apps`, because adb alone can't read app labels |
+| Keep the phone awake | Raises `screen_off_timeout` for the session and restores it afterwards, or on the next launch if the app quit unexpectedly |
+| Wi-Fi | Uses `adb pair`, `adb connect` and `adb mdns services`, or `adb tcpip 5555` from a USB connection |
+
+Closing the desktop moves its open apps back to the phone screen.
+
+## Known limits
+
+- **If the phone locks, the desktop goes black.** Keep it unlocked. Deskport stops it locking by timeout
+  and shows **Reopen desktop** if the phone locks anyway.
+- Apps launched from the phone's own launcher open full screen. Use the Deskport taskbar or the app list
+  to get resizable windows.
+- Apple silicon only. The bundled scrcpy is the arm64 release.
+- To distribute it, build with `SIGN_IDENTITY="Developer ID Application: …" ./build-app.sh`, then notarize it with
+  `xcrun notarytool` (which needs full Xcode or a notarytool install).
+
+## Bundled tools
+
+`vendor/` holds unmodified files from the official scrcpy v5.0.1 macOS release. Its SHA-256 is recorded in
+`vendor/VERSION`, and `THIRD_PARTY_NOTICES.md` lists the licenses.
+
+| In the app | From |
+|---|---|
+| `Contents/Helpers/scrcpy`, `Contents/Helpers/adb` | `vendor/helpers/`: the executables, each signed by `build-app.sh` |
+| `Contents/Resources/scrcpy/` | `vendor/scrcpy/`: `scrcpy-server` plus window icons |
+| `Contents/Resources/licenses/` | `vendor/licenses/` |
+
+Deskport points scrcpy at these files with the `ADB`, `SCRCPY_SERVER_PATH` and `SCRCPY_ICON_DIR` environment variables.
+If the app has no bundled tools, it looks for system copies in Homebrew and the Android SDK.
+
+The binaries aren't committed to git. `tools/fetch-vendor.sh` downloads the release named in `vendor/VERSION` and
+checks its SHA-256. To update scrcpy, edit the tag, checksum (from the release's `SHA256SUMS.txt`) and file name
+in `vendor/VERSION`, then run the script again.
+
+The bundled adb shares the standard adb server (port 5037) and `~/.android` keys with Android Studio. That works
+because both use adb protocol 1.0.41. If a future update changes that number, the two copies will restart each
+other's server.

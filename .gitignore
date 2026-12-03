@@ -1,0 +1,12 @@
+# Swift / build output
+.build/
+build/
+.swiftpm/
+*.xcodeproj/xcuserdata/
+
+# Third-party binaries: fetched by tools/fetch-vendor.sh (pinned + checksummed in vendor/VERSION)
+vendor/helpers/
+vendor/scrcpy/
+
+# macOS
+.DS_Store
