@@ -9,12 +9,13 @@ Deskport is a native SwiftUI front end for two open-source tools:
 ## Requirements
 
 - macOS 14 or later on Apple silicon. adb and scrcpy are bundled inside the app, so you don't need to install anything.
-- An Android phone with **USB debugging** on. Use **Wireless debugging** for Wi-Fi.
+- An Android phone with **USB debugging** on. Use **Wireless debugging** for Wi-Fi: in Deskport choose
+  **Add phone over Wi-Fi…**, then on the phone tap **Pair device with QR code** and scan the code Deskport shows.
   Desktop windowing works best on Android 15 or later. This was tested on a Pixel 8 Pro running Android 17.
 
 ## Download
 
-A preview build is in [`dist/Deskport-0.2.0.dmg`](dist/Deskport-0.2.0.dmg). Its checksum is in
+A preview build is in [`dist/Deskport-0.3.0.dmg`](dist/Deskport-0.3.0.dmg). Its checksum is in
 [`dist/SHA256SUMS.txt`](dist/SHA256SUMS.txt). Open the DMG and drag Deskport onto Applications.
 GitHub Releases will follow once a few fixes are in.
 
@@ -52,8 +53,8 @@ and notarize it:
 
 ```bash
 SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./make-dmg.sh
-xcrun notarytool submit build/Deskport-0.2.0.dmg --keychain-profile <profile> --wait
-xcrun stapler staple build/Deskport-0.2.0.dmg
+xcrun notarytool submit build/Deskport-0.3.0.dmg --keychain-profile <profile> --wait
+xcrun stapler staple build/Deskport-0.3.0.dmg
 ```
 
 This builds with the Command Line Tools alone; full Xcode isn't needed. Views use `@ViewState`, a type
@@ -68,7 +69,8 @@ alias for SwiftUI's `State` struct, because recent SDKs make `@State` a macro wh
 | Open an app as a window | Runs `am start --display <id> --windowingMode 5 -n <component>` |
 | App names | Reads `scrcpy --list-apps`, because adb alone can't read app labels |
 | Keep the phone awake | Raises `screen_off_timeout` for the session and restores it afterwards, or on the next launch if the app quit unexpectedly |
-| Wi-Fi | Uses `adb pair`, `adb connect` and `adb mdns services`, or `adb tcpip 5555` from a USB connection |
+| Wi-Fi pairing by QR code | Shows `WIFI:T:ADB;S:<service>;P:<password>;;` with one-time random values. After the phone scans it, the phone announces `<service>` over mDNS; Deskport finds it with `adb mdns services` and runs `adb pair <ip:port> <password>` |
+| Wi-Fi (other) | Uses `adb pair` with a 6-digit code, `adb connect`, or `adb tcpip 5555` from a USB connection |
 
 Closing the desktop moves its open apps back to the phone screen.
 
