@@ -10,7 +10,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 APP=build/Deskport.app
-VERSION=0.4.0
+VERSION=0.4.1
 IDENTITY="${SIGN_IDENTITY:--}"
 
 swift build -c release
@@ -19,6 +19,8 @@ BIN="$(swift build -c release --show-bin-path)/Deskport"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Deskport"
+# Drop debug-map entries and local symbols: they hold absolute build paths (and so the builder's user name).
+strip -S -x "$APP/Contents/MacOS/Deskport"
 
 # Bundled tools (see vendor/VERSION): executables go in Contents/Helpers, data in Resources.
 if [[ ! -d vendor/helpers ]]; then
@@ -46,7 +48,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleIconFile</key><string>Deskport</string>
   <key>CFBundleShortVersionString</key><string>${VERSION}</string>
-  <key>CFBundleVersion</key><string>4</string>
+  <key>CFBundleVersion</key><string>5</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>NSHighResolutionCapable</key><true/>

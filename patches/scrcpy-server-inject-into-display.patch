@@ -1,0 +1,16 @@
+--- a/server/src/main/java/com/genymobile/scrcpy/video/ScreenCapture.java
++++ b/server/src/main/java/com/genymobile/scrcpy/video/ScreenCapture.java
+@@ -160,8 +160,11 @@
+         if (vdListener != null) {
+             int virtualDisplayId;
+             PositionMapper positionMapper;
+-            if (virtualDisplay == null || displayId == 0) {
+-                // Surface control or main display: send all events to the original display, relative to the device size
++            // Deskport: always send events to the original display, relative to the device size. Events
++            // injected into scrcpy's private mirror display carry its display id, which the system UI
++            // doesn't know: on Android 16+ desktop displays, dragging a window by its title bar then
++            // crashes SystemUI (DesktopTasksController.getOrCreateVisualIndicator gets a null context).
++            if (true) {
+                 Size deviceSize = displayInfo.getSize();
+                 positionMapper = PositionMapper.create(videoSize, transform, deviceSize);
+                 virtualDisplayId = displayId;

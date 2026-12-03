@@ -16,7 +16,7 @@ Deskport is a native SwiftUI front end for two open-source tools:
 
 ## Download
 
-A preview build is in [`dist/Deskport-0.4.0.dmg`](dist/Deskport-0.4.0.dmg). Its checksum is in
+A preview build is in [`dist/Deskport-0.4.1.dmg`](dist/Deskport-0.4.1.dmg). Its checksum is in
 [`dist/SHA256SUMS.txt`](dist/SHA256SUMS.txt). Open the DMG and drag Deskport onto Applications.
 GitHub Releases will follow once a few fixes are in.
 
@@ -25,10 +25,13 @@ Go to **System Settings › Privacy & Security** and click **Open Anyway**.
 
 ## Build
 
-You need the Xcode Command Line Tools (`xcode-select --install`) on Apple silicon.
+You need the Xcode Command Line Tools (`xcode-select --install`) on Apple silicon. To build the patched
+scrcpy-server you also need a JDK (17 or later) and the Android SDK with `platforms/android-36` and
+`build-tools/36.0.0` (`ANDROID_HOME`, or `~/Library/Android/sdk`).
 
 ```bash
-tools/fetch-vendor.sh   # download the pinned scrcpy release (includes adb) into vendor/, checksum verified
+tools/fetch-vendor.sh   # download the pinned scrcpy release (includes adb) into vendor/, checksum verified,
+                        # then build the patched scrcpy-server (tools/build-scrcpy-server.sh)
 ./build-app.sh          # builds build/Deskport.app (release, signed ad-hoc)
 ./build-app.sh --open   # build and launch
 ```
@@ -54,8 +57,8 @@ and notarize it:
 
 ```bash
 SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./make-dmg.sh
-xcrun notarytool submit build/Deskport-0.4.0.dmg --keychain-profile <profile> --wait
-xcrun stapler staple build/Deskport-0.4.0.dmg
+xcrun notarytool submit build/Deskport-0.4.1.dmg --keychain-profile <profile> --wait
+xcrun stapler staple build/Deskport-0.4.1.dmg
 ```
 
 This builds with the Command Line Tools alone; full Xcode isn't needed. Views use `@ViewState`, a type
@@ -67,7 +70,7 @@ alias for SwiftUI's `State` struct, because recent SDKs make `@State` a macro wh
 |---|---|
 | Turn on desktop mode | Sets 4 global settings with `adb shell settings put global …`. The originals are saved so **Restore original** can undo it |
 | Create the desktop display | Sets `overlay_display_devices` to `WxH/dpi,external`, then runs `cmd display enable-display <id>`. Android treats this display as an external monitor, so it gets the real desktop: windows with title bars (drag, snap, minimize, maximize, close), desks and the desktop taskbar |
-| Show it on the Mac | Runs `scrcpy --display-id=<id> …` |
+| Show it on the Mac | Runs `scrcpy --display-id=<id> …` with a patched scrcpy-server that sends input to that display (see below) |
 | Open an app as a window | Runs `am start --display <id> --windowingMode 5 -n <component>` |
 | Mouse | `--mouse-bind=+hbs:bhsn`: right-click goes to Android (context menus), middle-click is Home, the side buttons are Back and Recents. Shift-right-click or ⌘B is Back |
 | App names | Reads `scrcpy --list-apps`, because adb alone can't read app labels |
@@ -87,6 +90,15 @@ are the opposite, so apps there open as floating windows with no title bar: they
 minimized or closed. An overlay display created without flags has the right flags, and the `external` type
 makes the launcher add its taskbar.
 
+### Why a patched scrcpy-server?
+
+To show an existing secondary display, scrcpy creates its own private mirror display and injects your
+clicks into it. Android forwards them to the real windows, but the events still carry the mirror's display
+id. SystemUI doesn't know that display, so dragging a window by its title bar crashed SystemUI on Android 17
+(`DesktopTasksController.getOrCreateVisualIndicator` got a null context), and the phone hung until it
+restarted. `patches/scrcpy-server-inject-into-display.patch` makes the server inject into the desktop
+display itself, the way scrcpy already does for the phone's main screen.
+
 ## Known limits
 
 - **If the phone locks, the desktop shows the lock screen.** Keep it unlocked. Deskport stops it locking by
@@ -104,8 +116,9 @@ makes the launcher add its taskbar.
 
 ## Bundled tools
 
-`vendor/` holds unmodified files from the official scrcpy v5.0.1 macOS release. Its SHA-256 is recorded in
-`vendor/VERSION`, and `THIRD_PARTY_NOTICES.md` lists the licenses.
+`vendor/` holds files from the official scrcpy v5.0.1 macOS release. Its SHA-256 is recorded in
+`vendor/VERSION`, and `THIRD_PARTY_NOTICES.md` lists the licenses. Only `scrcpy-server` is changed: it is
+built from the scrcpy source (pinned in `vendor/SERVER_SOURCE`) with the patches in `patches/`.
 
 | In the app | From |
 |---|---|

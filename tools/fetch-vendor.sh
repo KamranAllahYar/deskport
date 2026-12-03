@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Downloads the scrcpy release pinned in vendor/VERSION (it includes adb), checks its SHA-256,
-# and unpacks the files Deskport bundles into vendor/.
+# and unpacks the files Deskport bundles into vendor/. Then it builds the patched scrcpy-server
+# (tools/build-scrcpy-server.sh), which needs a JDK and the Android SDK.
 # Usage: tools/fetch-vendor.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -26,3 +27,6 @@ cp "$SRC/scrcpy-server" "$SRC/scrcpy.png" "$SRC/disconnected.png" vendor/scrcpy/
 cp "$SRC/LICENSE" vendor/licenses/scrcpy-LICENSE.txt
 xattr -cr vendor
 echo "vendor/ now holds scrcpy ${TAG} (with adb)."
+
+# Replace the release's scrcpy-server with Deskport's patched build (see patches/).
+tools/build-scrcpy-server.sh
