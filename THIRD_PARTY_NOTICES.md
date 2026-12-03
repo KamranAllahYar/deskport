@@ -19,6 +19,7 @@ with one exception:
 - `Contents/Resources/scrcpy/scrcpy-server` is built from the scrcpy v5.0.1 source
   (https://github.com/Genymobile/scrcpy/archive/refs/tags/v5.0.1.tar.gz, SHA-256
   `a24b996ac23d0f674d3237c00b39a97829d8acbe9e1657a6c216fd51ea488ee5`) with
-  `patches/scrcpy-server-inject-into-display.patch` applied. The change makes the server send input
-  events to the mirrored display itself instead of to its own private mirror display. It remains under
-  the Apache License 2.0.
+  the patches in `patches/` applied. `scrcpy-server-inject-into-display.patch` makes the server send input
+  events to the mirrored display itself instead of to its own private mirror display.
+  `scrcpy-server-icon-exporter.patch` adds a `DeskportIcons` class that writes app icons as PNG files.
+  It remains under the Apache License 2.0.

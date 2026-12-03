@@ -22,6 +22,8 @@ struct SessionOptions: Codable, Equatable {
     var fullscreen = false
     /// Stop the phone from locking (which blacks out the desktop) while a session is open.
     var keepAwake = true
+    /// Shape of the phone-side display behind an app opened as its own Mac window.
+    var appWindowShape: AppWindowShape = .phone
 
     init() {}
 
@@ -38,6 +40,7 @@ struct SessionOptions: Codable, Equatable {
         turnScreenOff = try c.decodeIfPresent(Bool.self, forKey: .turnScreenOff) ?? d.turnScreenOff
         fullscreen = try c.decodeIfPresent(Bool.self, forKey: .fullscreen) ?? d.fullscreen
         keepAwake = try c.decodeIfPresent(Bool.self, forKey: .keepAwake) ?? d.keepAwake
+        appWindowShape = try c.decodeIfPresent(AppWindowShape.self, forKey: .appWindowShape) ?? d.appWindowShape
     }
 
     func scrcpyArguments(serial: String, displayID: Int, title: String) -> [String] {
@@ -60,6 +63,27 @@ struct SessionOptions: Codable, Equatable {
         return args
     }
 
+    /// One app on its own new display, shown in its own Mac window. Closing the window moves the
+    /// app back to the phone screen instead of quitting it.
+    func appWindowArguments(serial: String, package: String, title: String, audio: Bool) -> [String] {
+        var args = [
+            "-s", serial,
+            "--new-display=\(appWindowShape.spec)",
+            "--start-app=\(package)",
+            "--no-vd-system-decorations",       // no launcher or bars: just the app
+            "--no-vd-destroy-content",          // on close, move the app to the phone instead of killing it
+            "--display-ime-policy=hide",        // type with the Mac keyboard; no on-screen keyboard in the window
+            "--video-codec=\(codec.rawValue)",
+            "--max-fps=\(fps)",
+            "--video-bit-rate=\(bitrateMbps)M",
+            "--stay-awake",
+            "--mouse-bind=+hbs:bhsn",
+            "--window-title=\(title)",
+        ]
+        if !audio { args.append("--no-audio") }
+        return args
+    }
+
     static func load() -> SessionOptions {
         guard let data = UserDefaults.standard.data(forKey: "sessionOptions"),
               let options = try? JSONDecoder().decode(SessionOptions.self, from: data) else { return SessionOptions() }
@@ -71,12 +95,37 @@ struct SessionOptions: Codable, Equatable {
     }
 }
 
-/// One running scrcpy window showing the phone's virtual desktop.
+/// The display shape behind an app window, as scrcpy's `--new-display` value.
+enum AppWindowShape: String, Codable, CaseIterable, Identifiable {
+    case phone, tablet, wide
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .phone: "Phone (tall)"
+        case .tablet: "Tablet"
+        case .wide: "Wide (desktop layout)"
+        }
+    }
+    var spec: String {
+        switch self {
+        case .phone: "1080x2340/440"
+        case .tablet: "1600x2560/320"
+        case .wide: "1920x1080/200"
+        }
+    }
+}
+
+/// One running scrcpy window: either the phone's desktop display, or a single app on its own display.
 @MainActor
-final class DesktopSession: ObservableObject {
+final class ScrcpySession: ObservableObject, Identifiable {
     enum Phase: Equatable { case starting, running(display: Int), ended(String?) }
 
+    let id = UUID()
     let serial: String
+    /// Set for an app window; nil for the desktop.
+    let app: LaunchableApp?
+    /// Whether this session forwards the phone's audio (only one session should).
+    private(set) var hasAudio = false
     @Published private(set) var phase: Phase = .starting
     @Published private(set) var log: [String] = []
 
@@ -89,7 +138,12 @@ final class DesktopSession: ObservableObject {
     var displayID: Int? { if case .running(let d) = phase { return d }; return nil }
     var isActive: Bool { if case .ended = phase { return false }; return true }
 
-    init(serial: String) { self.serial = serial }
+    var pid: pid_t? { process?.processIdentifier }
+
+    init(serial: String, app: LaunchableApp? = nil) {
+        self.serial = serial
+        self.app = app
+    }
 
     /// Ends a session that couldn't start (e.g. the desktop display wasn't created).
     func fail(_ message: String) {
@@ -99,15 +153,33 @@ final class DesktopSession: ObservableObject {
         onEnd = nil
     }
 
+    /// Shows an existing display (the desktop).
     func start(toolchain: Toolchain, options: SessionOptions, displayID: Int, title: String) {
+        pendingDisplay = displayID
+        hasAudio = options.audio
+        run(toolchain: toolchain, arguments: options.scrcpyArguments(serial: serial, displayID: displayID, title: title))
+    }
+
+    /// Opens `app` on a new display of its own, in its own window.
+    func startAppWindow(toolchain: Toolchain, options: SessionOptions, audio: Bool, iconDir: URL?) {
+        guard let app else { fail("No app to open."); return }
+        hasAudio = audio
+        var environment: [String: String] = [:]
+        if let iconDir { environment["SCRCPY_ICON_DIR"] = iconDir.path }
+        run(toolchain: toolchain,
+            arguments: options.appWindowArguments(serial: serial, package: app.package, title: app.label, audio: audio),
+            environment: environment)
+    }
+
+    private func run(toolchain: Toolchain, arguments: [String], environment: [String: String] = [:]) {
         guard let scrcpy = toolchain.scrcpy else { fail("scrcpy was not found."); return }
-        self.pendingDisplay = displayID
         let process = Process()
         process.executableURL = scrcpy
-        process.arguments = options.scrcpyArguments(serial: serial, displayID: displayID, title: title)
+        process.arguments = arguments
 
         process.environment = ProcessInfo.processInfo.environment
             .merging(toolchain.scrcpyEnvironment) { _, new in new }
+            .merging(environment) { _, new in new }
 
         let pipe = Pipe()
         process.standardOutput = pipe
@@ -146,6 +218,12 @@ final class DesktopSession: ObservableObject {
             // "[server] INFO: Device: [Google] google Pixel 8 Pro (Android 17)" means the server
             // is up. (scrcpy's own client lines are buffered when piped, so they arrive late.)
             if phase == .starting, line.contains("INFO: Device:"), let display = pendingDisplay {
+                phase = .running(display: display)
+            }
+            // "[server] INFO: New display: 1080x2340/440 (id=14)" for an app window.
+            if phase == .starting, line.contains("New display:"),
+               let range = line.range(of: #"\(id=(\d+)\)"#, options: .regularExpression),
+               let display = Int(line[range].dropFirst(4).dropLast()) {
                 phase = .running(display: display)
             }
         }

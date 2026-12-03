@@ -10,7 +10,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 APP=build/Deskport.app
-VERSION=0.4.1
+VERSION=0.5.0
 IDENTITY="${SIGN_IDENTITY:--}"
 
 swift build -c release
@@ -32,6 +32,10 @@ if [[ -d vendor/helpers ]]; then
   chmod +x "$APP/Contents/Helpers/"*
 fi
 if [[ -d vendor/scrcpy ]]; then cp -R vendor/scrcpy "$APP/Contents/Resources/scrcpy"; fi
+# App windows use Deskport's icon (scrcpy reads scrcpy.png and disconnected.png from SCRCPY_ICON_DIR).
+mkdir -p "$APP/Contents/Resources/window-icon"
+sips -s format png -Z 256 assets/Deskport.icns --out "$APP/Contents/Resources/window-icon/scrcpy.png" >/dev/null
+if [[ -f vendor/scrcpy/disconnected.png ]]; then cp vendor/scrcpy/disconnected.png "$APP/Contents/Resources/window-icon/"; fi
 if [[ -d vendor/licenses ]]; then cp -R vendor/licenses "$APP/Contents/Resources/licenses"; fi
 [[ -f THIRD_PARTY_NOTICES.md ]] && cp THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
 [[ -f assets/Deskport.icns ]] && cp assets/Deskport.icns "$APP/Contents/Resources/"
@@ -48,7 +52,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleIconFile</key><string>Deskport</string>
   <key>CFBundleShortVersionString</key><string>${VERSION}</string>
-  <key>CFBundleVersion</key><string>5</string>
+  <key>CFBundleVersion</key><string>6</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>NSHighResolutionCapable</key><true/>

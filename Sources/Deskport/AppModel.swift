@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 
@@ -17,7 +18,13 @@ final class AppModel: ObservableObject {
     @Published private(set) var devices: [ADBDevice] = []
     @Published var selectedSerial: String?
     @Published private(set) var info: [String: DeviceInfo] = [:]
-    @Published private(set) var sessions: [String: DesktopSession] = [:]
+    @Published private(set) var sessions: [String: ScrcpySession] = [:]
+    /// Apps open in their own Mac windows, in the order they were opened.
+    @Published private(set) var appWindows: [ScrcpySession] = []
+    /// Bumped whenever new app icons arrive, so views reload them.
+    @Published private(set) var iconsVersion = 0
+    private var iconCache: [String: NSImage] = [:]
+    private var iconsRefreshed: Set<String> = []
     @Published private(set) var apps: [String: [LaunchableApp]] = [:]
     @Published private(set) var activity: [ActivityEntry] = []
     @Published private(set) var busy: Set<String> = []
@@ -70,7 +77,7 @@ final class AppModel: ObservableObject {
         if let device = selectedDevice, device.state == .device, let fresh = await adb.info(device.serial) {
             if info[device.serial] != fresh { info[device.serial] = fresh }
             // A previous run may have quit with the screen timeout raised or the desktop display left on.
-            if sessions[device.serial]?.isActive != true {
+            if !isPhoneInUse(device.serial) {
                 await restorePhone(serial: device.serial, hardwareSerial: fresh.hardwareSerial)
             }
         }
@@ -176,9 +183,9 @@ final class AppModel: ObservableObject {
         }
 
         // Register the session first so refresh() doesn't clean up the display while it's created.
-        let session = DesktopSession(serial: serial)
+        let session = ScrcpySession(serial: serial)
         session.onEnd = { [weak self] in
-            Task { await self?.restorePhone(serial: serial, hardwareSerial: hardwareSerial) }
+            Task { await self?.desktopEnded(serial: serial, hardwareSerial: hardwareSerial) }
         }
         sessions[serial] = session
 
@@ -195,19 +202,90 @@ final class AppModel: ObservableObject {
         if apps[serial] == nil { await loadApps(serial: serial) }
     }
 
-    var hasActiveSessions: Bool { sessions.values.contains { $0.isActive } }
+    private func desktopEnded(serial: String, hardwareSerial: String) async {
+        await restoreOverlayDisplays(serial: serial, hardwareSerial: hardwareSerial)
+        if !isPhoneInUse(serial) { await restoreScreenTimeout(serial: serial, hardwareSerial: hardwareSerial) }
+    }
 
-    /// Stops every desktop and restores screen timeouts; used when the app quits.
+    /// Whether the desktop or any app window is open for this phone.
+    func isPhoneInUse(_ serial: String) -> Bool {
+        sessions[serial]?.isActive == true || appWindows.contains { $0.serial == serial && $0.isActive }
+    }
+
+    var hasActiveSessions: Bool {
+        sessions.values.contains { $0.isActive } || appWindows.contains { $0.isActive }
+    }
+
+    /// Stops every desktop and app window and restores the phone; used when the app quits.
     func shutdown() async {
-        for (serial, session) in sessions where session.isActive {
+        let all = Array(sessions.values) + appWindows
+        let serials = Set(all.filter(\.isActive).map(\.serial))
+        for session in all where session.isActive {
             session.onEnd = nil
             session.stop()
+        }
+        for session in all {
             for _ in 0..<30 where session.isActive { try? await Task.sleep(for: .milliseconds(100)) }
+        }
+        for serial in serials {
             if let hardwareSerial = info[serial]?.hardwareSerial {
                 await restorePhone(serial: serial, hardwareSerial: hardwareSerial)
             }
         }
     }
+
+    // MARK: App windows
+
+    /// Opens `app` on its own display, shown in its own Mac window. If it's already open, brings
+    /// that window to the front instead.
+    func openAppWindow(_ app: LaunchableApp, serial: String) async {
+        if let existing = appWindows.first(where: { $0.serial == serial && $0.app?.package == app.package && $0.isActive }) {
+            if let pid = existing.pid { NSRunningApplication(processIdentifier: pid)?.activate() }
+            return
+        }
+        let hardwareSerial = info[serial]?.hardwareSerial ?? ""
+        let inUse = isPhoneInUse(serial)
+        // The phone's audio can only go to one window at a time.
+        let audio = options.audio
+            && !(sessions[serial]?.isActive == true && sessions[serial]?.hasAudio == true)
+            && !appWindows.contains { $0.serial == serial && $0.isActive && $0.hasAudio }
+
+        let session = ScrcpySession(serial: serial, app: app)
+        session.onEnd = { [weak self, weak session] in
+            Task { await self?.appWindowEnded(session, serial: serial, hardwareSerial: hardwareSerial) }
+        }
+        appWindows.append(session)   // before any await, so refresh() sees the phone as in use
+
+        if !inUse { await adb?.wake(serial) }
+        if options.keepAwake { await raiseScreenTimeout(serial: serial, hardwareSerial: hardwareSerial) }
+        let iconDir = await windowIconDirectory(for: app, serial: serial)
+        session.startAppWindow(toolchain: toolchain, options: options, audio: audio, iconDir: iconDir)
+        log("Opened \(app.label) in its own window.")
+    }
+
+    func closeAppWindow(_ session: ScrcpySession) {
+        session.stop()
+    }
+
+    func showAppWindow(_ session: ScrcpySession) {
+        if let pid = session.pid { NSRunningApplication(processIdentifier: pid)?.activate() }
+    }
+
+    private func appWindowEnded(_ session: ScrcpySession?, serial: String, hardwareSerial: String) async {
+        if let session {
+            if case .ended(let error?) = session.phase {
+                log("\(session.app?.label ?? "The app") window closed: \(error)", error: true)
+            }
+            appWindows.removeAll { $0 === session }
+        }
+        if !isPhoneInUse(serial) { await restoreScreenTimeout(serial: serial, hardwareSerial: hardwareSerial) }
+    }
+
+    /// Fallback window and Dock icon for app windows (when the phone can't export the app's icon).
+    private static let appWindowIconDir: URL? = {
+        let dir = Bundle.main.resourceURL?.appendingPathComponent("window-icon")
+        return dir.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+    }()
 
     func stopSession(serial: String) {
         sessions[serial]?.stop()
@@ -236,6 +314,66 @@ final class AppModel: ObservableObject {
         apps[serial] = await launchable
             .map { app in var app = app; app.name = labels[app.package]; return app }
             .sorted { $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending }
+        await refreshIcons(serial: serial)
+    }
+
+    // MARK: App icons
+
+    /// Icons drawn by the phone, cached per phone in ~/Library/Caches.
+    private func iconDirectory(serial: String) -> URL? {
+        guard let hardwareSerial = info[serial]?.hardwareSerial, !hardwareSerial.isEmpty,
+              let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        return caches.appendingPathComponent("app.deskport.mac/AppIcons/\(hardwareSerial)", isDirectory: true)
+    }
+
+    private func iconFile(_ package: String, serial: String) -> URL? {
+        guard let file = iconDirectory(serial: serial)?.appendingPathComponent("\(package).png"),
+              FileManager.default.fileExists(atPath: file.path) else { return nil }
+        return file
+    }
+
+    func icon(for package: String, serial: String) -> NSImage? {
+        let key = serial + "/" + package
+        if let cached = iconCache[key] { return cached }
+        guard let file = iconFile(package, serial: serial), let image = NSImage(contentsOf: file) else { return nil }
+        iconCache[key] = image
+        return image
+    }
+
+    /// Re-exports every app icon once per run (the cached ones show meanwhile). Apps installed since keep
+    /// a placeholder until then.
+    private func refreshIcons(serial: String, packages: [String] = []) async {
+        guard let adb, let server = toolchain.scrcpyServer, let directory = iconDirectory(serial: serial) else { return }
+        if packages.isEmpty {
+            guard !iconsRefreshed.contains(serial) else { return }
+            iconsRefreshed.insert(serial)
+        }
+        if await adb.exportAppIcons(serial, server: server, packages: packages, into: directory) {
+            iconCache = iconCache.filter { !$0.key.hasPrefix(serial + "/") }
+            iconsVersion += 1
+        }
+    }
+
+    /// A folder holding the app's icon as scrcpy.png, for scrcpy's window and Dock icon.
+    private func windowIconDirectory(for app: LaunchableApp, serial: String) async -> URL? {
+        if iconFile(app.package, serial: serial) == nil {
+            await refreshIcons(serial: serial, packages: [app.package])
+        }
+        guard let icon = iconFile(app.package, serial: serial),
+              let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+            return Self.appWindowIconDir
+        }
+        let fm = FileManager.default
+        let dir = caches.appendingPathComponent("app.deskport.mac/WindowIcons/\(app.package)", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let target = dir.appendingPathComponent("scrcpy.png")
+        try? fm.removeItem(at: target)
+        guard (try? fm.copyItem(at: icon, to: target)) != nil else { return Self.appWindowIconDir }
+        if let disconnected = Self.appWindowIconDir?.appendingPathComponent("disconnected.png") {
+            let dst = dir.appendingPathComponent("disconnected.png")
+            if !fm.fileExists(atPath: dst.path) { try? fm.copyItem(at: disconnected, to: dst) }
+        }
+        return dir
     }
 
     /// Real app names from `scrcpy --list-apps` (adb alone can't read labels).

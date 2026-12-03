@@ -41,6 +41,8 @@ private struct ReadyDeviceView: View {
                 SessionSection(session: session, device: device)
             }
 
+            AppsSection(device: device)
+
             readinessSection
             QualitySection(options: $model.options)
             connectionSection
@@ -192,9 +194,8 @@ struct StatusLabel: View {
 
 private struct SessionSection: View {
     @EnvironmentObject private var model: AppModel
-    @ObservedObject var session: DesktopSession
+    @ObservedObject var session: ScrcpySession
     let device: ADBDevice
-    @ViewState private var search = ""
 
     var body: some View {
         Section {
@@ -214,9 +215,8 @@ private struct SessionSection: View {
                     }
                 } else {
                     StatusLabel(ok: true, title: "Desktop is open",
-                                detail: "Use the taskbar in the Deskport window, or open an app below as a window. Drag a window by its title bar. Right-click opens menus; Shift-right-click or ⌘B goes back. Virtual display \(display).")
+                                detail: "Use the taskbar in the Deskport window, or open an app from Apps below. Drag a window by its title bar. Right-click opens menus; Shift-right-click or ⌘B goes back. Virtual display \(display).")
                 }
-                appLauncher
             case .ended(let error):
                 if let error {
                     StatusLabel(ok: false, title: "The desktop closed", detail: error)
@@ -226,14 +226,60 @@ private struct SessionSection: View {
             }
         }
     }
+}
+
+// MARK: - Apps
+
+private struct AppsSection: View {
+    @EnvironmentObject private var model: AppModel
+    let device: ADBDevice
+    @ViewState private var search = ""
+    @ViewState private var onDesktop = false
+
+    private var desktopOpen: Bool {
+        if case .running = model.sessions[device.serial]?.phase { return true }
+        return false
+    }
+    private var windows: [ScrcpySession] { model.appWindows.filter { $0.serial == device.serial } }
+
+    var body: some View {
+        Section {
+            if desktopOpen {
+                Picker("Open apps", selection: $onDesktop) {
+                    Text("As Mac windows").tag(false)
+                    Text("On the desktop").tag(true)
+                }
+                .pickerStyle(.segmented)
+            }
+            if !(desktopOpen && onDesktop) {
+                Picker("Window shape", selection: $model.options.appWindowShape) {
+                    ForEach(AppWindowShape.allCases) { Text($0.title).tag($0) }
+                }
+            }
+            ForEach(windows) { window in
+                AppWindowRow(session: window)
+            }
+            launcher
+        } header: {
+            Text("Apps")
+        } footer: {
+            Text(desktopOpen && onDesktop
+                 ? "Opens the app as a window on the desktop."
+                 : "Each app opens in its own Mac window, which you can move, minimize, put in full screen or switch to with ⌘-Tab. Closing the window moves the app back to the phone. Apps that block screen capture show black.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .task(id: device.serial) {
+            if model.apps[device.serial] == nil { await model.loadApps(serial: device.serial) }
+        }
+    }
 
     @ViewBuilder
-    private var appLauncher: some View {
+    private var launcher: some View {
         let all = model.apps[device.serial] ?? []
         let shown = search.isEmpty ? all : all.filter {
             $0.label.localizedCaseInsensitiveContains(search) || $0.package.localizedCaseInsensitiveContains(search)
         }
-        TextField("Open an app as a window", text: $search, prompt: Text("Search apps"))
+        TextField("Search apps", text: $search, prompt: Text("Search apps"))
         if all.isEmpty {
             HStack { ProgressView().controlSize(.small); Text("Loading apps…").foregroundStyle(.secondary) }
         } else {
@@ -241,20 +287,92 @@ private struct SessionSection: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 8)], spacing: 8) {
                     ForEach(shown) { app in
                         Button {
-                            Task { await model.launch(app, serial: device.serial) }
+                            Task {
+                                if desktopOpen && onDesktop {
+                                    await model.launch(app, serial: device.serial)
+                                } else {
+                                    await model.openAppWindow(app, serial: device.serial)
+                                }
+                            }
                         } label: {
-                            VStack(spacing: 2) {
+                            VStack(spacing: 3) {
+                                AppIcon(image: model.icon(for: app.package, serial: device.serial), size: 36)
                                 Text(app.label).lineLimit(1)
                                 Text(app.package).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 4)
                         }
-                        .help("Open \(app.package) as a window")
+                        .help(desktopOpen && onDesktop ? "Open \(app.package) on the desktop" : "Open \(app.package) in its own Mac window")
+                        .contextMenu {
+                            Button("Open as Mac Window") {
+                                Task { await model.openAppWindow(app, serial: device.serial) }
+                            }
+                            if desktopOpen {
+                                Button("Open on the Desktop") {
+                                    Task { await model.launch(app, serial: device.serial) }
+                                }
+                            }
+                        }
                     }
                 }
             }
-            .frame(maxHeight: 220)
+            .frame(maxHeight: 300)
+        }
+    }
+}
+
+/// An Android app's icon as the phone draws it, or a placeholder until it has been fetched.
+private struct AppIcon: View {
+    let image: NSImage?
+    let size: CGFloat
+
+    var body: some View {
+        if let image {
+            Image(nsImage: image).resizable().interpolation(.high).frame(width: size, height: size)
+        } else {
+            Image(systemName: "app.dashed")
+                .font(.system(size: size * 0.7, weight: .light))
+                .foregroundStyle(.secondary)
+                .frame(width: size, height: size)
+        }
+    }
+}
+
+private struct AppWindowRow: View {
+    @EnvironmentObject private var model: AppModel
+    @ObservedObject var session: ScrcpySession
+
+    var body: some View {
+        LabeledContent {
+            HStack {
+                Button("Show") { model.showAppWindow(session) }
+                    .disabled(session.pid == nil)
+                Button("Close") { model.closeAppWindow(session) }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                switch session.phase {
+                case .starting:
+                    ProgressView().controlSize(.small)
+                case .running:
+                    AppIcon(image: session.app.flatMap { model.icon(for: $0.package, serial: session.serial) }, size: 22)
+                case .ended:
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(session.app?.label ?? "App")
+                    Text(statusText).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var statusText: String {
+        switch session.phase {
+        case .starting: "Opening…"
+        case .running(let display): "Open in its own window · display \(display)" + (session.hasAudio ? " · sound" : "")
+        case .ended(let error): error ?? "Closed"
         }
     }
 }

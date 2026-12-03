@@ -226,6 +226,35 @@ struct ADB: Sendable {
     }
 
     /// Opens an app as a resizable (freeform) window on the given display.
+    /// Has the phone draw app icons with Deskport's scrcpy-server (`DeskportIcons`, see patches/) and
+    /// copies the PNGs, named `<package>.png`, into `directory`. No packages means every launchable app.
+    func exportAppIcons(_ serial: String, server: URL, packages: [String] = [], into directory: URL,
+                        size: Int = 256) async -> Bool {
+        // Unique names, so a single-app export can run while the full one does.
+        let runID = UUID().uuidString.prefix(8)
+        let remoteJar = "/data/local/tmp/deskport-icons-\(runID).jar"
+        let remoteDir = "/data/local/tmp/deskport-icons-\(runID)"
+        guard await run(["-s", serial, "push", server.path, remoteJar], timeout: 60).ok else { return false }
+        let list = packages.filter { $0.allSatisfy { $0.isLetter || $0.isNumber || $0 == "." || $0 == "_" } }
+            .joined(separator: " ")
+        let r = await shell(serial, "rm -rf \(remoteDir); CLASSPATH=\(remoteJar) app_process / com.genymobile.scrcpy.DeskportIcons \(size) \(remoteDir) \(list)",
+                            timeout: 120)
+        defer { Task { _ = await shell(serial, "rm -rf \(remoteDir) \(remoteJar)") } }
+        guard r.stdout.contains("ok ") else { return false }
+
+        let fm = FileManager.default
+        let staging = fm.temporaryDirectory.appendingPathComponent("deskport-icons-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: staging) }
+        guard await run(["-s", serial, "pull", remoteDir, staging.path], timeout: 120).ok else { return false }
+        try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        for name in (try? fm.contentsOfDirectory(atPath: staging.path)) ?? [] where name.hasSuffix(".png") {
+            let target = directory.appendingPathComponent(name)
+            try? fm.removeItem(at: target)
+            try? fm.moveItem(at: staging.appendingPathComponent(name), to: target)
+        }
+        return true
+    }
+
     func launch(_ serial: String, component: String, display: Int) async -> CommandResult {
         await shell(serial, "am start --display \(display) --windowingMode 5 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10000000 -n \(component)")
     }

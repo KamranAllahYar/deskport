@@ -1,6 +1,7 @@
 # Deskport
 
 Use an Android phone as a 16:9 desktop on your Mac. Apps open in resizable windows with a taskbar.
+Or open single Android apps in their own Mac windows, next to your Mac apps.
 It works over USB or Wi-Fi, needs nothing installed on the phone, and runs fully offline.
 
 Deskport is a native SwiftUI front end for two open-source tools:
@@ -16,7 +17,7 @@ Deskport is a native SwiftUI front end for two open-source tools:
 
 ## Download
 
-A preview build is in [`dist/Deskport-0.4.1.dmg`](dist/Deskport-0.4.1.dmg). Its checksum is in
+A preview build is in [`dist/Deskport-0.5.0.dmg`](dist/Deskport-0.5.0.dmg). Its checksum is in
 [`dist/SHA256SUMS.txt`](dist/SHA256SUMS.txt). Open the DMG and drag Deskport onto Applications.
 GitHub Releases will follow once a few fixes are in.
 
@@ -57,8 +58,8 @@ and notarize it:
 
 ```bash
 SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./make-dmg.sh
-xcrun notarytool submit build/Deskport-0.4.1.dmg --keychain-profile <profile> --wait
-xcrun stapler staple build/Deskport-0.4.1.dmg
+xcrun notarytool submit build/Deskport-0.5.0.dmg --keychain-profile <profile> --wait
+xcrun stapler staple build/Deskport-0.5.0.dmg
 ```
 
 This builds with the Command Line Tools alone; full Xcode isn't needed. Views use `@ViewState`, a type
@@ -71,9 +72,11 @@ alias for SwiftUI's `State` struct, because recent SDKs make `@State` a macro wh
 | Turn on desktop mode | Sets 4 global settings with `adb shell settings put global …`. The originals are saved so **Restore original** can undo it |
 | Create the desktop display | Sets `overlay_display_devices` to `WxH/dpi,external`, then runs `cmd display enable-display <id>`. Android treats this display as an external monitor, so it gets the real desktop: windows with title bars (drag, snap, minimize, maximize, close), desks and the desktop taskbar |
 | Show it on the Mac | Runs `scrcpy --display-id=<id> …` with a patched scrcpy-server that sends input to that display (see below) |
-| Open an app as a window | Runs `am start --display <id> --windowingMode 5 -n <component>` |
+| Open an app on the desktop | Runs `am start --display <id> --windowingMode 5 -n <component>` |
+| Open an app as a Mac window | Runs `scrcpy --new-display=<shape> --start-app=<package> --no-vd-system-decorations --no-vd-destroy-content …`: the app gets a display of its own and a Mac window of its own. Closing the window moves the app back to the phone |
 | Mouse | `--mouse-bind=+hbs:bhsn`: right-click goes to Android (context menus), middle-click is Home, the side buttons are Back and Recents. Shift-right-click or ⌘B is Back |
 | App names | Reads `scrcpy --list-apps`, because adb alone can't read app labels |
+| App icons | Runs `DeskportIcons` from Deskport's scrcpy-server on the phone (`app_process`), which has Android draw each app's icon in the phone's icon shape, then copies the PNGs to `~/Library/Caches/app.deskport.mac`. They show in the app list and as each app window's window and Dock icon |
 | Keep the phone awake | Raises `screen_off_timeout` for the session and restores it afterwards, or on the next launch if the app quit unexpectedly |
 | Wi-Fi pairing by QR code | Shows `WIFI:T:ADB;S:<service>;P:<password>;;` with one-time random values. After the phone scans it, the phone announces `<service>` over mDNS; Deskport finds it with `adb mdns services` and runs `adb pair <ip:port> <password>` |
 | Wi-Fi (other) | Uses `adb pair` with a 6-digit code, `adb connect`, or `adb tcpip 5555` from a USB connection |
@@ -101,6 +104,10 @@ display itself, the way scrcpy already does for the phone's main screen.
 
 ## Known limits
 
+- **App windows have a fixed shape.** Each one is a display of the size you pick (phone, tablet or wide);
+  resizing the Mac window scales the picture. Every window is its own video stream, so keep to about 3–4 at
+  once. Only one window (or the desktop) plays the phone's sound.
+
 - **If the phone locks, the desktop shows the lock screen.** Keep it unlocked. Deskport stops it locking by
   timeout.
 - **The phone shows a small live preview of the desktop.** Android draws one for every overlay display.
@@ -118,7 +125,8 @@ display itself, the way scrcpy already does for the phone's main screen.
 
 `vendor/` holds files from the official scrcpy v5.0.1 macOS release. Its SHA-256 is recorded in
 `vendor/VERSION`, and `THIRD_PARTY_NOTICES.md` lists the licenses. Only `scrcpy-server` is changed: it is
-built from the scrcpy source (pinned in `vendor/SERVER_SOURCE`) with the patches in `patches/`.
+built from the scrcpy source (pinned in `vendor/SERVER_SOURCE`) with the patches in `patches/`: one sends
+input to the mirrored display itself, the other adds the `DeskportIcons` icon exporter.
 
 | In the app | From |
 |---|---|
