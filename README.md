@@ -11,11 +11,12 @@ Deskport is a native SwiftUI front end for two open-source tools:
 - macOS 14 or later on Apple silicon. adb and scrcpy are bundled inside the app, so you don't need to install anything.
 - An Android phone with **USB debugging** on. Use **Wireless debugging** for Wi-Fi: in Deskport choose
   **Add phone over Wi-Fi…**, then on the phone tap **Pair device with QR code** and scan the code Deskport shows.
-  Desktop windowing works best on Android 15 or later. This was tested on a Pixel 8 Pro running Android 17.
+  The full desktop (window title bars, taskbar) needs Android 16 QPR1 or later, which manages content on
+  external displays. This was tested on a Pixel 8 Pro running Android 17.
 
 ## Download
 
-A preview build is in [`dist/Deskport-0.3.0.dmg`](dist/Deskport-0.3.0.dmg). Its checksum is in
+A preview build is in [`dist/Deskport-0.4.0.dmg`](dist/Deskport-0.4.0.dmg). Its checksum is in
 [`dist/SHA256SUMS.txt`](dist/SHA256SUMS.txt). Open the DMG and drag Deskport onto Applications.
 GitHub Releases will follow once a few fixes are in.
 
@@ -53,8 +54,8 @@ and notarize it:
 
 ```bash
 SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./make-dmg.sh
-xcrun notarytool submit build/Deskport-0.3.0.dmg --keychain-profile <profile> --wait
-xcrun stapler staple build/Deskport-0.3.0.dmg
+xcrun notarytool submit build/Deskport-0.4.0.dmg --keychain-profile <profile> --wait
+xcrun stapler staple build/Deskport-0.4.0.dmg
 ```
 
 This builds with the Command Line Tools alone; full Xcode isn't needed. Views use `@ViewState`, a type
@@ -64,20 +65,37 @@ alias for SwiftUI's `State` struct, because recent SDKs make `@State` a macro wh
 
 | Step | What Deskport runs |
 |---|---|
-| Turn on desktop mode | Sets 5 global settings with `adb shell settings put global …`. The originals are saved so **Restore original** can undo it |
-| Open the desktop | Runs `scrcpy --new-display=WxH/dpi --no-vd-destroy-content …`. This creates a virtual display, and Android shows its desktop and taskbar on it |
+| Turn on desktop mode | Sets 4 global settings with `adb shell settings put global …`. The originals are saved so **Restore original** can undo it |
+| Create the desktop display | Sets `overlay_display_devices` to `WxH/dpi,external`, then runs `cmd display enable-display <id>`. Android treats this display as an external monitor, so it gets the real desktop: windows with title bars (drag, snap, minimize, maximize, close), desks and the desktop taskbar |
+| Show it on the Mac | Runs `scrcpy --display-id=<id> …` |
 | Open an app as a window | Runs `am start --display <id> --windowingMode 5 -n <component>` |
+| Mouse | `--mouse-bind=+hbs:bhsn`: right-click goes to Android (context menus), middle-click is Home, the side buttons are Back and Recents. Shift-right-click or ⌘B is Back |
 | App names | Reads `scrcpy --list-apps`, because adb alone can't read app labels |
 | Keep the phone awake | Raises `screen_off_timeout` for the session and restores it afterwards, or on the next launch if the app quit unexpectedly |
 | Wi-Fi pairing by QR code | Shows `WIFI:T:ADB;S:<service>;P:<password>;;` with one-time random values. After the phone scans it, the phone announces `<service>` over mDNS; Deskport finds it with `adb mdns services` and runs `adb pair <ip:port> <password>` |
 | Wi-Fi (other) | Uses `adb pair` with a 6-digit code, `adb connect`, or `adb tcpip 5555` from a USB connection |
 
-Closing the desktop moves its open apps back to the phone screen.
+Closing the desktop (or quitting Deskport) puts `overlay_display_devices` back as it was, which moves the
+open apps back to the phone screen. If Deskport quits unexpectedly, it cleans up the next time it sees the phone.
+
+### Why not `scrcpy --new-display`?
+
+Android only gives a secondary display its desktop when the display may switch between mirroring and
+desktop content (`DisplayContent.isEligibleForDesktopMode()` → `allowContentModeSwitch()`). That needs
+`FLAG_ALLOWS_CONTENT_MODE_SWITCH` and no `FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS`. scrcpy's virtual displays
+are the opposite, so apps there open as floating windows with no title bar: they can't be moved,
+minimized or closed. An overlay display created without flags has the right flags, and the `external` type
+makes the launcher add its taskbar.
 
 ## Known limits
 
-- **If the phone locks, the desktop goes black.** Keep it unlocked. Deskport stops it locking by timeout
-  and shows **Reopen desktop** if the phone locks anyway.
+- **If the phone locks, the desktop shows the lock screen.** Keep it unlocked. Deskport stops it locking by
+  timeout.
+- **The phone shows a small live preview of the desktop.** Android draws one for every overlay display.
+  Turn on **Turn off the phone's own screen** to hide it.
+- The first time, the phone may ask **Connect to external display**. Choose **Desktop**.
+- Reopening the desktop at a different resolution removes the old display first, so open apps move to the
+  phone in between. Swapping the display out from under open windows can crash Android's SystemUI.
 - Apps launched from the phone's own launcher open full screen. Use the Deskport taskbar or the app list
   to get resizable windows.
 - Apple silicon only. The bundled scrcpy is the arm64 release.

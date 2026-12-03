@@ -69,9 +69,9 @@ final class AppModel: ObservableObject {
         }
         if let device = selectedDevice, device.state == .device, let fresh = await adb.info(device.serial) {
             if info[device.serial] != fresh { info[device.serial] = fresh }
-            // A previous run may have quit with the screen timeout still raised.
+            // A previous run may have quit with the screen timeout raised or the desktop display left on.
             if sessions[device.serial]?.isActive != true {
-                await restoreScreenTimeout(serial: device.serial, hardwareSerial: fresh.hardwareSerial)
+                await restorePhone(serial: device.serial, hardwareSerial: fresh.hardwareSerial)
             }
         }
     }
@@ -102,6 +102,35 @@ final class AppModel: ObservableObject {
             UserDefaults.standard.removeObject(forKey: key)
             log("Restored the phone's screen timeout.")
         }
+    }
+
+    // MARK: Desktop display
+
+    private func overlayKey(_ hardwareSerial: String) -> String { "savedOverlayDisplays.\(hardwareSerial)" }
+
+    /// Remembers the phone's own overlay display setting (normally unset) before Deskport replaces it.
+    private func saveOverlayDisplays(serial: String, hardwareSerial: String) async {
+        guard let adb, !hardwareSerial.isEmpty else { return }
+        let key = overlayKey(hardwareSerial)
+        guard UserDefaults.standard.string(forKey: key) == nil else { return }
+        UserDefaults.standard.set(await adb.overlayDisplays(serial), forKey: key)
+    }
+
+    /// Removes Deskport's desktop display; apps that were on it move to the phone screen.
+    private func restoreOverlayDisplays(serial: String, hardwareSerial: String) async {
+        guard let adb, !hardwareSerial.isEmpty else { return }
+        let key = overlayKey(hardwareSerial)
+        guard let saved = UserDefaults.standard.string(forKey: key) else { return }
+        if await adb.setOverlayDisplays(serial, saved).ok {
+            UserDefaults.standard.removeObject(forKey: key)
+            log("Removed the desktop display from the phone.")
+        }
+    }
+
+    /// Puts back everything a session changed on the phone.
+    private func restorePhone(serial: String, hardwareSerial: String) async {
+        await restoreOverlayDisplays(serial: serial, hardwareSerial: hardwareSerial)
+        await restoreScreenTimeout(serial: serial, hardwareSerial: hardwareSerial)
     }
 
     // MARK: Desktop mode settings
@@ -146,24 +175,48 @@ final class AppModel: ObservableObject {
             await raiseScreenTimeout(serial: serial, hardwareSerial: hardwareSerial)
         }
 
+        // Register the session first so refresh() doesn't clean up the display while it's created.
         let session = DesktopSession(serial: serial)
         session.onEnd = { [weak self] in
-            Task { await self?.restoreScreenTimeout(serial: serial, hardwareSerial: hardwareSerial) }
+            Task { await self?.restorePhone(serial: serial, hardwareSerial: hardwareSerial) }
         }
         sessions[serial] = session
-        session.start(toolchain: toolchain, options: options, title: "Deskport — \(name)")
-        log("Started a \(options.resolution) desktop for \(name).")
+
+        await saveOverlayDisplays(serial: serial, hardwareSerial: hardwareSerial)
+        switch await adb.createDesktopDisplay(serial, resolution: options.resolution, dpi: options.dpi) {
+        case .failure(let error):
+            log(error.message, error: true)
+            session.fail(error.message)
+            return
+        case .success(let displayID):
+            session.start(toolchain: toolchain, options: options, displayID: displayID, title: "Deskport — \(name)")
+            log("Started a \(options.resolution) desktop for \(name) on display \(displayID).")
+        }
         if apps[serial] == nil { await loadApps(serial: serial) }
+    }
+
+    var hasActiveSessions: Bool { sessions.values.contains { $0.isActive } }
+
+    /// Stops every desktop and restores screen timeouts; used when the app quits.
+    func shutdown() async {
+        for (serial, session) in sessions where session.isActive {
+            session.onEnd = nil
+            session.stop()
+            for _ in 0..<30 where session.isActive { try? await Task.sleep(for: .milliseconds(100)) }
+            if let hardwareSerial = info[serial]?.hardwareSerial {
+                await restorePhone(serial: serial, hardwareSerial: hardwareSerial)
+            }
+        }
     }
 
     func stopSession(serial: String) {
         sessions[serial]?.stop()
     }
 
-    /// Closes and reopens the desktop, e.g. after the phone locked and the display went dark.
+    /// Closes and reopens the desktop window, e.g. after changing quality settings.
     func reopenSession(serial: String) async {
         if let session = sessions[serial], session.isActive {
-            session.onEnd = nil   // keep the raised screen timeout; the new session reuses it
+            session.onEnd = nil   // keep the desktop display and raised screen timeout for the new session
             session.stop()
             for _ in 0..<40 where session.isActive { try? await Task.sleep(for: .milliseconds(100)) }
         }

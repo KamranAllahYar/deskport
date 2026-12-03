@@ -40,15 +40,18 @@ struct SessionOptions: Codable, Equatable {
         keepAwake = try c.decodeIfPresent(Bool.self, forKey: .keepAwake) ?? d.keepAwake
     }
 
-    func scrcpyArguments(serial: String, title: String) -> [String] {
+    func scrcpyArguments(serial: String, displayID: Int, title: String) -> [String] {
         var args = [
             "-s", serial,
-            "--new-display=\(resolution)/\(dpi)",
-            "--no-vd-destroy-content",          // apps move back to the phone when the window closes
+            "--display-id=\(displayID)",       // the external desktop display Deskport created
             "--video-codec=\(codec.rawValue)",
             "--max-fps=\(fps)",
             "--video-bit-rate=\(bitrateMbps)M",
             "--stay-awake",
+            // Desktop-style mouse: right-click goes to Android (context menus, window menus),
+            // middle = Home, back/forward side buttons = Back / Recents. With Shift held:
+            // right = Back, middle = Home, 4th = Recents, 5th = notifications.
+            "--mouse-bind=+hbs:bhsn",
             "--window-title=\(title)",
         ]
         if !audio { args.append("--no-audio") }
@@ -79,6 +82,7 @@ final class DesktopSession: ObservableObject {
 
     private var process: Process?
     private var buffer = ""
+    private var pendingDisplay: Int?
     /// Called once when the scrcpy process exits.
     var onEnd: (() -> Void)?
 
@@ -87,11 +91,20 @@ final class DesktopSession: ObservableObject {
 
     init(serial: String) { self.serial = serial }
 
-    func start(toolchain: Toolchain, options: SessionOptions, title: String) {
-        guard let scrcpy = toolchain.scrcpy else { phase = .ended("scrcpy was not found."); return }
+    /// Ends a session that couldn't start (e.g. the desktop display wasn't created).
+    func fail(_ message: String) {
+        append("ERROR: " + message)
+        phase = .ended(message)
+        onEnd?()
+        onEnd = nil
+    }
+
+    func start(toolchain: Toolchain, options: SessionOptions, displayID: Int, title: String) {
+        guard let scrcpy = toolchain.scrcpy else { fail("scrcpy was not found."); return }
+        self.pendingDisplay = displayID
         let process = Process()
         process.executableURL = scrcpy
-        process.arguments = options.scrcpyArguments(serial: serial, title: title)
+        process.arguments = options.scrcpyArguments(serial: serial, displayID: displayID, title: title)
 
         process.environment = ProcessInfo.processInfo.environment
             .merging(toolchain.scrcpyEnvironment) { _, new in new }
@@ -116,9 +129,7 @@ final class DesktopSession: ObservableObject {
             try process.run()
             self.process = process
         } catch {
-            phase = .ended("Could not start scrcpy: \(error.localizedDescription)")
-            onEnd?()
-            onEnd = nil
+            fail("Could not start scrcpy: \(error.localizedDescription)")
         }
     }
 
@@ -132,10 +143,10 @@ final class DesktopSession: ObservableObject {
             let line = String(buffer[..<newline])
             buffer.removeSubrange(...newline)
             append(line)
-            // "[server] INFO: New display: 1920x1080/160 (id=2)"
-            if line.contains("New display:"), let range = line.range(of: #"\(id=(\d+)\)"#, options: .regularExpression) {
-                let digits = line[range].filter(\.isNumber)
-                if let id = Int(digits) { phase = .running(display: id) }
+            // "[server] INFO: Device: [Google] google Pixel 8 Pro (Android 17)" means the server
+            // is up. (scrcpy's own client lines are buffered when piped, so they arrive late.)
+            if phase == .starting, line.contains("INFO: Device:"), let display = pendingDisplay {
+                phase = .running(display: display)
             }
         }
     }

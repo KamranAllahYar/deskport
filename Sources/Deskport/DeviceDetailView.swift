@@ -117,8 +117,8 @@ private struct ReadyDeviceView: View {
                     StatusLabel(ok: info.desktopModeEnabled,
                                 title: "Desktop mode",
                                 detail: info.desktopModeEnabled
-                                    ? "Apps open in resizable windows."
-                                    : "Needed for resizable windows and the taskbar. Changes five developer settings; you can restore them any time.")
+                                    ? "Apps open in windows you can move, resize, minimize and close."
+                                    : "Needed for resizable windows. Changes four developer settings; you can restore them any time.")
                 }
 
                 LabeledContent {
@@ -129,7 +129,7 @@ private struct ReadyDeviceView: View {
                     StatusLabel(ok: !info.locked && info.awake,
                                 title: info.locked || !info.awake ? "Phone is locked" : "Phone is unlocked",
                                 detail: info.locked || !info.awake
-                                    ? "The desktop stays black while the phone is locked. Wake it and unlock it with your PIN or fingerprint."
+                                    ? "The desktop shows the lock screen while the phone is locked. Wake it and unlock it with your PIN or fingerprint."
                                     : "Keep it unlocked while you use the desktop.")
                 }
 
@@ -209,12 +209,12 @@ private struct SessionSection: View {
                             Button("Reopen desktop") { Task { await model.reopenSession(serial: device.serial) } }
                         }
                     } label: {
-                        StatusLabel(ok: false, title: "Phone locked — desktop paused",
-                                    detail: "Unlock the phone. If the desktop window stays black afterwards, reopen it.")
+                        StatusLabel(ok: false, title: "Phone locked",
+                                    detail: "Unlock the phone to use the desktop. If the window stays black afterwards, reopen it.")
                     }
                 } else {
                     StatusLabel(ok: true, title: "Desktop is open",
-                                detail: "Use the taskbar in the Deskport window, or open an app below as a window. Virtual display \(display).")
+                                detail: "Use the taskbar in the Deskport window, or open an app below as a window. Drag a window by its title bar. Right-click opens menus; Shift-right-click or ⌘B goes back. Virtual display \(display).")
                 }
                 appLauncher
             case .ended(let error):
@@ -290,7 +290,7 @@ private struct QualitySection: View {
             Toggle(isOn: $options.keepAwake) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Keep the phone from locking")
-                    Text("Raises the phone's screen timeout while the desktop is open and restores it afterwards. A locked phone blacks out the desktop.")
+                    Text("Raises the phone's screen timeout while the desktop is open and restores it afterwards. A locked phone shows its lock screen on the desktop.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

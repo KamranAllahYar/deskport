@@ -11,7 +11,10 @@ struct DeskportApp: App {
             ContentView()
                 .environmentObject(model)
                 .frame(minWidth: 860, minHeight: 600)
-                .task { model.start() }
+                .task {
+                    appDelegate.model = model
+                    model.start()
+                }
         }
         .windowToolbarStyle(.unified)
         .commands {
@@ -35,4 +38,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    weak var model: AppModel?
+
+    /// Close open desktops (and put the phone's screen timeout back) before quitting, so no
+    /// scrcpy window is left running without Deskport.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let model, model.hasActiveSessions else { return .terminateNow }
+        Task { @MainActor in
+            await model.shutdown()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
 }

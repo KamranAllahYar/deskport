@@ -51,14 +51,21 @@ struct LaunchableApp: Identifiable, Hashable, Sendable {
 }
 
 /// The global settings that turn on Android's freeform windows and desktop experience.
+/// (`force_desktop_mode_on_external_displays` isn't used: Android clears it at every boot, and
+/// the external desktop display below doesn't need it.)
 enum DesktopMode {
     static let settings = [
         "enable_freeform_support",
         "force_resizable_activities",
-        "force_desktop_mode_on_external_displays",
         "enable_non_resizable_multi_window",
         "override_desktop_experience_features",   // Android 16+: "Enable desktop experience features"
     ]
+}
+
+/// A failure with a message that can be shown as is.
+struct DeskportError: Error {
+    let message: String
+    init(_ message: String) { self.message = message }
 }
 
 /// Thin async wrapper around the adb command line.
@@ -138,6 +145,72 @@ struct ADB: Sendable {
     }
 
     func wake(_ serial: String) async { _ = await shell(serial, "input keyevent KEYCODE_WAKEUP") }
+
+    // MARK: Desktop display
+
+    static let overlaySetting = "overlay_display_devices"
+
+    func overlayDisplays(_ serial: String) async -> String {
+        await shell(serial, "settings get global \(Self.overlaySetting)").stdout
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func setOverlayDisplays(_ serial: String, _ value: String) async -> CommandResult {
+        if value.isEmpty || value == "null" { return await shell(serial, "settings delete global \(Self.overlaySetting)") }
+        return await shell(serial, "settings put global \(Self.overlaySetting) '\(value)'")
+    }
+
+    /// Creates a display that Android treats as an external monitor and returns its ID.
+    ///
+    /// A scrcpy `--new-display` virtual display never gets Android's desktop (window title bars,
+    /// desks, the desktop taskbar): `DisplayContent.isEligibleForDesktopMode()` requires
+    /// `FLAG_ALLOWS_CONTENT_MODE_SWITCH` and no `FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS`. An overlay
+    /// display created without flags gets the first, and the `external` type makes the launcher
+    /// add a taskbar. Android keeps such a display disabled until it's enabled explicitly.
+    func createDesktopDisplay(_ serial: String, resolution: String, dpi: Int) async -> Result<Int, DeskportError> {
+        let spec = "\(resolution)/\(dpi),external"
+        // Never swap a display out from under open windows (e.g. after a resolution change):
+        // Android's desktop code can crash SystemUI when a window's old display disappears
+        // mid-session. Remove the old one first so its apps move back to the phone.
+        let current = await overlayDisplays(serial)
+        if !current.isEmpty, current != "null", current != spec {
+            _ = await setOverlayDisplays(serial, "")
+            for _ in 0..<20 {
+                try? await Task.sleep(for: .milliseconds(300))
+                if await overlayDisplayID(serial) == nil { break }
+            }
+        }
+        let set = await setOverlayDisplays(serial, spec)
+        guard set.ok else { return .failure(DeskportError("Could not create the desktop display: \(set.combined)")) }
+
+        var displayID: Int?
+        for _ in 0..<30 {
+            if let id = await overlayDisplayID(serial) { displayID = id; break }
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+        guard let displayID else { return .failure(DeskportError("The phone didn't create the desktop display. This needs Android 16 QPR1 or later.")) }
+
+        _ = await shell(serial, "cmd display enable-display \(displayID)")
+        for _ in 0..<30 {
+            let r = await shell(serial, "dumpsys window displays | grep -c 'Display: mDisplayId=\(displayID) '")
+            if (Int(r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) > 0 { return .success(displayID) }
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+        return .failure(DeskportError("The phone created the desktop display but didn't turn it on."))
+    }
+
+    /// ID of the overlay display, from lines like
+    /// `mBaseDisplayInfo=DisplayInfo{"Overlay #2", displayId 3, … uniqueId "overlay:2", …}`.
+    private func overlayDisplayID(_ serial: String) async -> Int? {
+        let r = await shell(serial, "dumpsys display | grep 'mBaseDisplayInfo=DisplayInfo{\"Overlay #'")
+        for line in r.stdout.split(separator: "\n") where line.contains("uniqueId \"overlay:") {
+            if let range = line.range(of: #"displayId (\d+)"#, options: .regularExpression),
+               let id = Int(line[range].filter(\.isNumber)) {
+                return id
+            }
+        }
+        return nil
+    }
 
     func launchableApps(_ serial: String) async -> [LaunchableApp] {
         let r = await shell(serial, "cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER", timeout: 20)
