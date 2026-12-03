@@ -103,3 +103,8 @@ in `vendor/VERSION`, then run the script again.
 The bundled adb shares the standard adb server (port 5037) and `~/.android` keys with Android Studio. That works
 because both use adb protocol 1.0.41. If a future update changes that number, the two copies will restart each
 other's server.
+
+## License
+
+Deskport's own code is under the [MIT License](LICENSE). The bundled scrcpy and adb binaries keep their own
+licenses (Apache 2.0). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
